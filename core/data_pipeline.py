@@ -7,6 +7,7 @@ data_pipeline.py - 資料層
   3. 日週對齊:週頻籌碼 reindex 到日頻後 ffill()
   4. seed_sample_data():無真實資料時產生合成資料,讓系統可立即執行
 """
+from contextlib import closing
 import datetime as _dt
 import gzip
 import os
@@ -28,6 +29,7 @@ _FINMIND_BLOCKED_UNTIL = None
 _TWSE_SNAPSHOT_CACHE = None
 _UPDATE_LOCK = threading.Lock()
 _UPDATE_CONTEXT = threading.local()
+_CHIP_MAX_AGE = pd.Timedelta(days=7)
 
 
 class UpdateBudgetExceeded(RuntimeError):
@@ -682,11 +684,64 @@ def _store_chip_frame(conn, chip):
     )
 
 
+def _backfill_exchange_shareholding(symbol: str, start: str, latest: pd.Timestamp) -> None:
+    """Append official holdings for missing sessions with locally verified quotes."""
+    from core import exchange_shareholding
+
+    market = config.UNIVERSE_MARKETS[symbol]
+    expected = _last_trading_day()
+    with closing(get_conn()) as conn:
+        dates = conn.execute(
+            "SELECT date FROM ohlcv WHERE symbol = ? AND date > ? AND date >= ? AND date <= ? "
+            "ORDER BY date",
+            (symbol, latest.strftime("%Y-%m-%d"), start, expected.strftime("%Y-%m-%d")),
+        ).fetchall()
+        if not dates:
+            raise SourceUnavailableError(f"{market.upper()} {symbol} 無可用行情日期可補抓外資持股")
+
+        rows = []
+        failures = getattr(_UPDATE_CONTEXT, "exchange_shareholding_failures", {})
+        try:
+            for (date,) in dates:
+                key = (market, date)
+                if key in failures:
+                    raise RuntimeError(failures[key])
+                try:
+                    snapshot = exchange_shareholding.daily_holdings(market, date, _request_timeout)
+                except UpdateBudgetExceeded:
+                    raise
+                except RuntimeError as exc:
+                    failures[key] = str(exc)
+                    raise
+                holding = snapshot.get(symbol)
+                if holding is None:
+                    raise RuntimeError(f"{market.upper()} {date} 查無 {symbol} 有效外資持股股數")
+                rows.append((symbol, date, *holding))
+        finally:
+            # A partial write must leave the symbol stale so retries finish the gap.
+            if len(rows) < len(dates):
+                fresh_since = (expected - _CHIP_MAX_AGE).strftime("%Y-%m-%d")
+                rows = [row for row in rows if row[1] < fresh_since]
+            if rows:
+                with conn:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO chip_weekly "
+                        "(symbol,date,big_shares,total_shares) VALUES (?,?,?,?)", rows,
+                    )
+
+
 def fetch_chip_data(symbol: str, start: str = None) -> None:
     """Refresh chips independently; unavailable responses preserve old rows."""
     latest = last_chip_date(symbol)
     start = start or (latest.strftime("%Y-%m-%d") if latest is not None else config.FINMIND_START)
-    chip = _shareholding_frame(symbol, start)
+    try:
+        chip = _shareholding_frame(symbol, start)
+    except FinMindBlockedError:
+        # Full history and unknown markets still need the original source.
+        if latest is None or symbol not in config.UNIVERSE_MARKETS:
+            raise
+        _backfill_exchange_shareholding(symbol, start, latest)
+        return
     conn = get_conn()
     try:
         with conn:
@@ -933,7 +988,7 @@ def chip_needs_update(symbol: str, asof: _dt.datetime = None) -> bool:
     if not _chip_required(symbol):
         return False
     last = last_chip_date(symbol)
-    return last is None or last.normalize() + pd.Timedelta(days=7) < _last_trading_day(asof)
+    return last is None or last.normalize() + _CHIP_MAX_AGE < _last_trading_day(asof)
 
 
 def needs_update(symbol: str, asof: _dt.datetime = None) -> bool:
@@ -1041,6 +1096,7 @@ def _update_symbols(symbols, force=False, ignore_throttle=False,
     for attempt in range(max_attempts):
         if not pending:
             break
+        _UPDATE_CONTEXT.exchange_shareholding_failures = {}
         if attempt:
             time.sleep(1.5 * attempt)
             # Retry with fresh market data, not the same stale five-minute cache.
@@ -1072,7 +1128,7 @@ def _update_symbols(symbols, force=False, ignore_throttle=False,
                 res["data_dates"][symbol] = after.strftime("%Y-%m-%d") if after is not None else None
                 res["chip_dates"][symbol] = after_chip.strftime("%Y-%m-%d") if after_chip is not None else None
                 res["errors"].pop(symbol, None)
-                chip_stale = _chip_required(symbol) and (after_chip is None or after_chip + pd.Timedelta(days=7) < expected)
+                chip_stale = _chip_required(symbol) and (after_chip is None or after_chip + _CHIP_MAX_AGE < expected)
                 if after is None or after.normalize() < expected or chip_stale:
                     status = "stale"
                 elif (before is None or after > before or (after_chip is not None
@@ -1118,7 +1174,7 @@ def _update_symbols(symbols, force=False, ignore_throttle=False,
             try:
                 chip_date = last_chip_date(symbol)
                 res["chip_dates"][symbol] = chip_date.strftime("%Y-%m-%d") if chip_date is not None else None
-                if chip_date is None or chip_date + pd.Timedelta(days=7) < expected:
+                if chip_date is None or chip_date + _CHIP_MAX_AGE < expected:
                     res["stale_chip_symbols"].append(symbol)
             except Exception:
                 res["chip_dates"][symbol] = None

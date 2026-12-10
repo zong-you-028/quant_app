@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from core import data_pipeline as dp
+from core import exchange_shareholding
 
 
 @pytest.fixture
@@ -138,6 +139,97 @@ def test_fresh_prices_with_stale_chips_trigger_independent_refresh(store, monkey
     assert result["chip_dates"] == {"2330": "2026-10-02"}
     assert dp.load_chip_weekly("2330").index.tolist() == [pd.Timestamp("2026-08-31"), pd.Timestamp("2026-10-02")]
     assert not dp.needs_update("2330")
+
+
+def test_finmind_block_uses_dated_official_reports_shared_across_symbols(store, monkeypatch):
+    symbols = ["2330", "2317", "6488"]
+    dates = ["2026-09-30", "2026-10-01", "2026-10-02"]
+    for symbol in symbols:
+        put_prices(store, symbol, dates)
+        put_chip(store, symbol, "2026-09-24")
+    monkeypatch.setattr(dp, "_FINMIND_BLOCKED_UNTIL", dp._dt.datetime.max)
+    exchange_shareholding._snapshot.cache_clear()
+    calls = []
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.payload
+
+    def get(url, **kwargs):
+        market = "tpex" if "tpex.org.tw" in url else "twse"
+        date = kwargs["params"]["date"].replace("/", "")
+        calls.append((market, date))
+        if market == "twse":
+            assert url.endswith("/MI_QFIIS")
+            assert kwargs["params"]["selectType"] == "ALLBUT0999"
+            return Response({"stat": "OK", "date": date,
+                             "fields": ["證券代號", "發行股數", "全體外資及陸資持有股數"],
+                             "data": [["2330", "2,000", "1,400"], ["2317", "1,000", "200"]]})
+        assert url.endswith("/insti/qfii")
+        return Response({"stat": "ok", "date": date,
+                         "tables": [{"date": f"115/{date[4:6]}/{date[6:]}",
+                                     "fields": ["代號", "僑外資及陸資持有股數(C)", "發行股數(A)"],
+                                     "data": [["6488", "300", "900"]]}]})
+
+    monkeypatch.setattr(dp.requests, "get", get)
+    try:
+        result = dp.update_symbols(symbols, ignore_throttle=True, time_budget_seconds=30)
+    finally:
+        exchange_shareholding._snapshot.cache_clear()
+    assert result["updated"] == 3
+    assert result["failed"] == result["pending"] == 0
+    assert result["stale_chip_symbols"] == []
+    assert sorted(calls) == [(market, date.replace("-", ""))
+                             for market in ("tpex", "twse") for date in dates]
+    for symbol, shares in zip(symbols, [(1400, 2000), (200, 1000), (300, 900)]):
+        chip = dp.load_chip_weekly(symbol)
+        assert chip.index.strftime("%Y-%m-%d").tolist() == ["2026-09-24", *dates]
+        assert chip.iloc[0].tolist() == [50., 100.]
+        assert tuple(chip.iloc[-1]) == shares
+
+
+@pytest.mark.parametrize("prefix_date, missing_date, saved_date", [
+    ("2026-09-24", "2026-09-25", "2026-09-24"),
+    ("2026-09-25", "2026-09-28", "2026-09-23"),
+])
+def test_wrong_report_date_keeps_gap_visible(store, monkeypatch, prefix_date, missing_date, saved_date):
+    symbols = ["2330", "2317"]
+    for symbol in symbols:
+        put_prices(store, symbol, [prefix_date, missing_date, "2026-10-02"])
+        put_chip(store, symbol, "2026-09-23")
+    monkeypatch.setattr(dp, "_FINMIND_BLOCKED_UNTIL", dp._dt.datetime.max)
+    exchange_shareholding._snapshot.cache_clear()
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"stat": "OK", "date": prefix_date.replace("-", ""),
+                    "fields": ["證券代號", "發行股數", "全體外資及陸資持有股數"],
+                    "data": [["2330", "100", "60"], ["2317", "100", "50"]]}
+
+    def get(url, **kwargs):
+        calls.append(kwargs["params"]["date"])
+        return Response()
+
+    monkeypatch.setattr(dp.requests, "get", get)
+    try:
+        result = dp.update_symbols(symbols, ignore_throttle=True, time_budget_seconds=30, max_attempts=1)
+    finally:
+        exchange_shareholding._snapshot.cache_clear()
+    assert calls == [prefix_date.replace("-", ""), missing_date.replace("-", "")]
+    assert result["failed_symbols"] == result["stale_chip_symbols"] == symbols
+    assert result["chip_dates"] == dict.fromkeys(symbols, saved_date)
+    assert all(f"TWSE {missing_date}" in error for error in result["errors"].values())
+    assert dp.load_chip_weekly("2330").index.strftime("%Y-%m-%d").tolist() == sorted({"2026-09-23", saved_date})
 
 
 @pytest.mark.parametrize("response", [None, "empty", "old", "bad"])
