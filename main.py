@@ -2209,11 +2209,23 @@ def _build_app(page: ft.Page, on_logout=None):
     )
 
     # 分頁 4:本機全自動模擬盤(與個人帳本隔離;自動 t+2 開盤撮合、真實費稅與漲跌停檢查)
-    sim_capital_tf = ft.TextField(label="初始資金(元)", value="1000000", width=150, dense=True)
-    sim_discount_tf = ft.TextField(label="手續費折數", value="0.6", width=110, dense=True)
+    sim_capital_tf = ft.TextField(label="初始資金(元)", value="1000000", width=140, dense=True)
+    sim_discount_tf = ft.TextField(label="手續費折數", value="0.6", width=105, dense=True)
     sim_lot_dd = ft.Dropdown(
         label="交易單位", value="odd", width=120, dense=True,
         options=[ft.dropdown.Option("odd", "零股(1股)"), ft.dropdown.Option("board", "整股(1000股)")],
+    )
+    sim_days_dd = ft.Dropdown(
+        label="重播期間", value="252", width=175, dense=True,
+        options=[
+            ft.dropdown.Option("60", "近 3 個月（60 日）"),
+            ft.dropdown.Option("126", "近半年（126 日）"),
+            ft.dropdown.Option("252", "近 1 年（252 日）"),
+            ft.dropdown.Option("504", "近 2 年（504 日）"),
+            ft.dropdown.Option("756", "近 3 年（756 日）"),
+            ft.dropdown.Option("1260", "近 5 年（1260 日）"),
+            ft.dropdown.Option("max", "完整全期（2018-09 起）"),
+        ],
     )
     sim_status_txt = ft.Text("尚未載入模擬盤狀態。", size=12, color="#455A64")
     sim_content = ft.Column(spacing=10)
@@ -2277,13 +2289,16 @@ def _build_app(page: ft.Page, on_logout=None):
             f"模擬期間：{summary['start_date']} ～ {summary['asof']} · {lot_label} · 手續費 {summary['fee_discount']} 折",
             size=12, color="#475569", weight=ft.FontWeight.W_600,
         ))
+        cagr_sub = (f"累計 {summary['return_pct']:+.1f}% · 年化 {summary['cagr_pct']:+.1f}%"
+                    if summary.get("cagr_pct") is not None else f"累計報酬 {summary['return_pct']:+.2f}%")
+        bm_sub = (f"基準 {summary['benchmark_return_pct']:+.1f}%（年化 {summary['benchmark_cagr_pct']:+.1f}%）"
+                  if summary.get("benchmark_cagr_pct") is not None else f"基準報酬 {summary['benchmark_return_pct']:+.2f}%")
         sim_content.controls.append(ft.Row([
-            _kpi_tile("模擬總淨值", f"{summary['nav']:,.0f} 元",
-                      f"累計報酬 {summary['return_pct']:+.2f}%", ret_color),
+            _kpi_tile("模擬總淨值", f"{summary['nav']:,.0f} 元", cagr_sub, ret_color),
             _kpi_tile("最大回撤 (MDD)", f"{summary['max_drawdown_pct']:.2f}%",
                       f"現金 {summary['cash']:,.0f} 元", "#0F172A"),
             _kpi_tile(f"vs {summary['benchmark_symbol']} 超額", f"{summary['excess_return_pct']:+.2f}%",
-                      f"基準報酬 {summary['benchmark_return_pct']:+.2f}%", ex_color),
+                      bm_sub, ex_color),
             _kpi_tile("持股水位與交易成本", f"{summary['exposure_pct']:.1f}%",
                       f"成交 {summary['total_fills']} 筆 · 費稅 {summary['total_fees_paid'] + summary['total_taxes_paid']:,.0f} 元", "#0F172A"),
         ], wrap=True, spacing=8))
@@ -2358,7 +2373,15 @@ def _build_app(page: ft.Page, on_logout=None):
         page.update()
 
     async def on_sim_dryrun(e=None):
-        sim_status_txt.value = "正在以真實台股費稅與漲跌停規則重播近 126 個交易日（約半年）..."
+        sel_days = sim_days_dd.value or "252"
+        lbl_map = {
+            "60": "近 3 個月（60 交易日）", "126": "近半年（126 交易日）",
+            "252": "近 1 年（252 交易日）", "504": "近 2 年（504 交易日）",
+            "756": "近 3 年（756 交易日）", "1260": "近 5 年（1260 交易日）",
+            "max": "完整暖機後全期（2018-09 起）",
+        }
+        period_lbl = lbl_map.get(sel_days, f"近 {sel_days} 交易日")
+        sim_status_txt.value = f"正在以真實台股費稅與漲跌停規則重播{period_lbl}..."
         page.update()
         try:
             cap = float((sim_capital_tf.value or "1000000").replace(",", "").strip())
@@ -2366,10 +2389,10 @@ def _build_app(page: ft.Page, on_logout=None):
             lot = sim_lot_dd.value or "odd"
             summary = await asyncio.to_thread(
                 paper_simulator.run_historical_dry_run,
-                days=126, initial_capital=cap, lot_mode=lot, fee_discount=disc,
+                days=sel_days, initial_capital=cap, lot_mode=lot, fee_discount=disc,
             )
-            sim_status_txt.value = "近半年擬真撮合重播完成（僅預覽，不影響正式前瞻模擬盤）。"
-            _render_sim_summary(summary, header_note="【歷史近 126 交易日擬真重播預覽】")
+            sim_status_txt.value = f"{period_lbl}擬真撮合重播完成（僅預覽，不影響正式前瞻模擬盤）。"
+            _render_sim_summary(summary, header_note=f"【歷史{period_lbl}擬真重播預覽】")
         except Exception as ex:
             sim_status_txt.value = f"重播失敗：{ex}"
         page.update()
@@ -2382,11 +2405,11 @@ def _build_app(page: ft.Page, on_logout=None):
     try:
         sim_init_btn = ft.Button(content="建立／重設模擬盤", on_click=on_sim_init)
         sim_sync_btn = ft.Button(content="立即同步撮合", on_click=on_sim_sync)
-        sim_dry_btn = ft.OutlinedButton(content="近半年擬真重播", on_click=on_sim_dryrun)
+        sim_dry_btn = ft.OutlinedButton(content="執行擬真重播", on_click=on_sim_dryrun)
     except Exception:
         sim_init_btn = ft.ElevatedButton(text="建立／重設模擬盤", on_click=on_sim_init)
         sim_sync_btn = ft.ElevatedButton(text="立即同步撮合", on_click=on_sim_sync)
-        sim_dry_btn = ft.OutlinedButton(text="近半年擬真重播", on_click=on_sim_dryrun)
+        sim_dry_btn = ft.OutlinedButton(text="執行擬真重播", on_click=on_sim_dryrun)
 
     sim_rules_guide = ft.Container(
         content=ft.ExpansionTile(
@@ -2407,7 +2430,7 @@ def _build_app(page: ft.Page, on_logout=None):
         [
             _ui_card([
                 ft.Text("全自動本機模擬盤（免券商開戶 · 獨立隔離帳本）", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
-                ft.Row([sim_capital_tf, sim_lot_dd, sim_discount_tf], wrap=True, spacing=8),
+                ft.Row([sim_capital_tf, sim_lot_dd, sim_discount_tf, sim_days_dd], wrap=True, spacing=8),
                 ft.Row([sim_init_btn, sim_sync_btn, sim_dry_btn], wrap=True, spacing=8),
                 sim_status_txt,
             ], padding=12, spacing=8),

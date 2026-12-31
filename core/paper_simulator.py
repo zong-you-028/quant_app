@@ -635,6 +635,17 @@ def load_summary(
     bm_nav = float(state["benchmark_cash"]) + int(state["benchmark_shares"]) * bm_cl
     bm_ret_pct = (bm_nav / init_cap - 1.0) * 100.0
 
+    cagr_pct = None
+    bm_cagr_pct = None
+    try:
+        span_days = (pd.Timestamp(state["last_processed_date"]) - pd.Timestamp(state["start_date"])).days
+        if span_days >= 60 and nav > 0 and bm_nav > 0:
+            yrs = span_days / 365.25
+            cagr_pct = round(((nav / init_cap) ** (1.0 / yrs) - 1.0) * 100.0, 2)
+            bm_cagr_pct = round(((bm_nav / init_cap) ** (1.0 / yrs) - 1.0) * 100.0, 2)
+    except Exception:
+        pass
+
     return {
         "exists": True,
         "sim_dir": str(sim_path),
@@ -647,10 +658,12 @@ def load_summary(
         "market_value": round(mv, 2),
         "nav": round(nav, 2),
         "return_pct": round(ret_pct, 2),
+        "cagr_pct": cagr_pct,
         "max_drawdown_pct": round(max_dd, 2),
         "benchmark_symbol": state.get("benchmark_symbol", config.BENCHMARK_SYMBOL),
         "benchmark_nav": round(bm_nav, 2),
         "benchmark_return_pct": round(bm_ret_pct, 2),
+        "benchmark_cagr_pct": bm_cagr_pct,
         "excess_return_pct": round(ret_pct - bm_ret_pct, 2),
         "exposure_pct": round((mv / nav * 100.0) if nav > 0 else 0.0, 2),
         "holdings": holdings,
@@ -666,18 +679,30 @@ def load_summary(
 
 
 def run_historical_dry_run(
-    days: int = 126,
+    days: int | str | None = 126,
     initial_capital: float = 1_000_000.0,
     lot_mode: str = "odd",
     fee_discount: float = 0.6,
 ) -> dict:
-    """Preview realistic paper execution over the last `days` trading days in a temp folder."""
+    """Preview realistic paper execution over the last `days` trading days (or 'max' from 2018-09)."""
     res = rotation.run_rotation()
     bm = load_ohlcv(config.BENCHMARK_SYMBOL).sort_index()
     cal = pd.DatetimeIndex(bm["close"].dropna().index).sort_values()
-    if len(cal) <= days:
-        raise ValueError(f"歷史資料不足 {days} 個交易日")
-    start_date = str(cal[-days - 1].date())
+    if days is None or str(days).strip().lower() in ("max", "all", "0"):
+        warmup_start = pd.Timestamp("2018-09-18")
+        eligible = cal[cal >= warmup_start]
+        if eligible.empty:
+            start_date = str(cal[min(252, len(cal) - 1)].date())
+        else:
+            start_date = str(eligible[0].date())
+    else:
+        n_days = int(days)
+        if n_days < 1:
+            raise ValueError("重播天數必須大於 0")
+        if len(cal) <= n_days:
+            start_date = str(cal[min(252, len(cal) - 1)].date())
+        else:
+            start_date = str(cal[-n_days - 1].date())
     with tempfile.TemporaryDirectory(prefix="quant_paper_dryrun_") as tmpdir:
         init_account(
             tmpdir, initial_capital=initial_capital, lot_mode=lot_mode,
@@ -716,13 +741,13 @@ def main(argv=None):
     parser.add_argument("--overwrite", action="store_true", help="搭配 --init 覆寫既有模擬盤")
     parser.add_argument("--sync", action="store_true", help="同步最新行情並自動執行到期開盤撮合與淨值結算")
     parser.add_argument("--status", action="store_true", help="查看目前模擬盤狀態")
-    parser.add_argument("--dry-run", type=int, default=0, help="在暫存目錄重播近 N 個交易日的擬真撮合")
+    parser.add_argument("--dry-run", default="", help="在暫存目錄重播近 N 個交易日（或 'max' 代表 2018-09 起全期）")
     parser.add_argument("--capital", type=float, default=1_000_000.0, help="初始資金（新台幣）")
     parser.add_argument("--lot", choices=("odd", "board"), default="odd", help="零股(odd) 或 整股(board)")
     parser.add_argument("--discount", type=float, default=0.6, help="券商手續費折數（預設 0.6 = 6 折）")
     args = parser.parse_args(argv)
 
-    if args.dry_run > 0:
+    if str(args.dry_run).strip():
         summary = run_historical_dry_run(
             days=args.dry_run, initial_capital=args.capital,
             lot_mode=args.lot, fee_discount=args.discount,
