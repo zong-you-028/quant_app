@@ -258,6 +258,7 @@ def run_rotation(symbols=None, mom_days=None, top_k=None,
     weights = pd.DataFrame(np.nan, index=idx, columns=cols)
     selections = {}                               # 換股日 -> 當日實際持有(已過閘門)的代號
     selection_candidates = {}
+    fs_backfill = bool(getattr(config, "ROTATION_FASTSELL_BACKFILL", False))
     for d in rebal_dates:
         row = mom_df.loc[d].dropna()
         if row.empty:
@@ -269,6 +270,12 @@ def run_rotation(symbols=None, mom_days=None, top_k=None,
                  and d in fastsell_panel.index) else None)
         if score_mode == "buffered_momentum" and not defensive:
             ranked = row.sort_values(ascending=False, kind="stable")
+            if fs_backfill and fsrow is not None:
+                clean_idx = [
+                    s for s in ranked.index
+                    if not (pd.notna(fsrow.get(s)) and fsrow.get(s) < fs_z)
+                ]
+                ranked = ranked.loc[clean_idx]
             previous = list(selections[next(reversed(selections))]) if selections else []
             retained = [s for s in ranked.head(2 * top_k).index if s in previous]
             picks = (retained + [s for s in ranked.index if s not in retained])[:top_k]
@@ -297,6 +304,17 @@ def run_rotation(symbols=None, mom_days=None, top_k=None,
             sox["signal_asof"] = idx[-1].strftime("%Y-%m-%d")
         except Exception:
             sox = {"ok": False, "risk_on": True}
+    vol_control = {"enabled": False, "scale": 1.0}
+    vol_target = getattr(config, "ROTATION_BENCHMARK_VOL_TARGET", None)
+    if (score_mode == "buffered_momentum" and vol_target and float(vol_target) > 0
+            and "benchmark_prices" in locals() and benchmark_prices is not None
+            and "close" in benchmark_prices):
+        from core import market_regime
+        bm_close = benchmark_prices["close"].astype(float).sort_index().reindex(idx)
+        vol_scale = market_regime.benchmark_vol_scale_series(bm_close, target_vol=float(vol_target))
+        weights = weights.mul(vol_scale, axis=0)
+        vol_control = market_regime.benchmark_vol_status(bm_close, target_vol=float(vol_target))
+        vol_control["scale"] = float(vol_scale.iloc[-1]) if len(vol_scale) else 1.0
     lag = config.ROTATION_EXECUTION_LAG
     opens = pd.DataFrame({s: p["open"] for s, p in prices.items()})
     closes = pd.DataFrame({s: p["close"] for s, p in prices.items()})
@@ -421,6 +439,7 @@ def run_rotation(symbols=None, mom_days=None, top_k=None,
         "abs_mom": abs_mom, "abs_thresh": abs_thresh,  # 閘門設定(供 UI 標示)
         "defensive": defensive,           # 是否為防禦模式(融資濾網)
         "sox": sox,                       # 費半市場燈狀態(ok/risk_on/close/ma/asof)
+        "vol_control": vol_control,       # 大盤波動率階梯倉位係數(enabled/scale/vol/target)
         "fastsell_symbols": fastsell_symbols,  # 外資急賣中(被閘門剔除)的標的
         "names": names,                   # {代號: 名稱}
         "prev_holdings": prev_holdings,   # 上一換股日實際持有

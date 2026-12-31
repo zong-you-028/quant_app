@@ -429,19 +429,32 @@ def make_holdings_rows(res: dict, on_add=None, held_trades=None,
     # shared, refreshed status card above the tabs.
     cards = [make_model_status_card(res)] if include_model_header else []
     _, stale = _quality_text(res)
-    # 0) 費半市場燈(RISK ON/OFF;策略切換門檻)
+    # 0) 費半市場燈(RISK ON/OFF;策略切換門檻) + 006208 波動率倉位係數
     sox = res.get("sox") or {}
+    vol_ctl = res.get("vol_control") or {}
     market_off = bool(sox.get("ok") and not sox.get("risk_on", True))
     if sox.get("ok"):
         on = sox.get("risk_on", True)
+        hyst = float(sox.get("hysteresis") or 0.0)
+        hyst_note = f"（±{hyst*100:.0f}%遲滯帶）" if hyst > 0 else ""
+        vol_line = []
+        if vol_ctl.get("enabled") and on:
+            v_scale = float(vol_ctl.get("scale", 1.0))
+            v_val = vol_ctl.get("vol")
+            v_tgt = float(vol_ctl.get("target") or 0.20)
+            v_txt = (f"大盤 20 日年化波動 {v_val*100:.1f}%（門檻 {v_tgt*100:.0f}%）"
+                     f" · 建議倉位係數 {v_scale*100:.0f}%"
+                     if v_val is not None else f"建議倉位係數 {v_scale*100:.0f}%")
+            vol_line.append(ft.Text(v_txt, size=11, color="#FFFFFF"))
         cards.append(ft.Container(
             content=ft.Column([
                 ft.Text("🟢 市場 RISK ON" if on else "🔴 市場 RISK OFF",
                         size=18, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
                 ft.Text(f"費半 {sox['close']:.0f} {'>' if on else '<'} "
-                        f"{sox['ma_len']}日均線 {sox['ma']:.0f}({sox['pct']:+.1f}%)"
+                        f"{sox['ma_len']}日均線 {sox['ma']:.0f}({sox['pct']:+.1f}%){hyst_note}"
                         f" · 資料 {sox['asof']}",
                         size=11, color="#FFFFFF"),
+                *vol_line,
                 ft.Text(("歷史市場狀態；請先更新資料再判斷交易。" if stale else
                          "市場閘門允許股票配置；目前持有名單以持倉核對為準。" if on else
                          "最新模型目標轉現金；請依持倉核對的目標成交日切換。"),

@@ -214,6 +214,7 @@ ROTATION_DEFENSIVE_POOL_MULT = 2   # 候選池 = 動能前 K×此倍數,再依�
 ROTATION_FASTSELL_GATE = True   # 啟用外資急賣出場閘門
 ROTATION_FASTSELL_Z = -1.5      # 急賣 z 門檻(越負越嚴)
 ROTATION_FASTSELL_WIN = 5       # 急賣觀察窗(日)
+ROTATION_FASTSELL_BACKFILL = True  # 外資急賣屬個股警訊：先剔除後由後續強勢股遞補，避免多頭資金閒置
 # 費半(SOX)市場燈:台股動能盤幾乎全是半導體,SOX 是「領先的外部指標」(美股先收,
 # 台股開盤前就知道)。SOX 跌破 N 日均線 -> 整批轉現金(RISK OFF)。
 # ★ 重要(時序):台股盤後資料落後一天,且 RISK OFF 隔天台股開盤就跳空跟跌、閃不掉,
@@ -223,8 +224,13 @@ ROTATION_FASTSELL_WIN = 5       # 急賣觀察窗(日)
 #   半導體空頭循環」,晚一兩天進出無妨,不是賭單日。
 ROTATION_SOX_GATE = True       # 啟用費半市場燈(RISK OFF 時整批轉現金)
 ROTATION_SOX_MA = 200          # SOX 均線(慢線才耐得住一天資料落差;100 是執行幻覺)
+ROTATION_SOX_HYSTERESIS = 0.02 # 均線 ±2% 遲滯緩衝帶：減少均線震盪反覆洗盤與無效換手
 ROTATION_SOX_LAG = 2           # 訊號到實際出場的延遲(交易日;誠實反映台股隔日跳空)
 ROTATION_SOX_SYMBOL = "^SOX"   # 費城半導體指數
+# 市場波動率階梯控管（006208 20 日年化波動率）：平時滿倉，高波動恐慌期以 25% 級距平滑降倉
+ROTATION_BENCHMARK_VOL_TARGET = 0.20  # 目標大盤年化波動率（設 0 或 None 關閉）
+ROTATION_BENCHMARK_VOL_WINDOW = 20    # 滾動波動率視窗（交易日）
+ROTATION_BENCHMARK_VOL_FLOOR = 0.25   # 多頭高波動期最低保留倉位下限
 
 # 原50池只保留作已封存研究的參考；app只有一個候選池／一個模型。
 LEGACY_UNIVERSE = [
