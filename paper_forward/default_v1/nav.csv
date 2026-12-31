@@ -1,0 +1,2 @@
+date,cash,market_value,nav,return_pct,drawdown_pct,benchmark_nav,benchmark_return_pct,excess_return_pct,holdings_count,exposure_pct,pending
+2026-12-30,200000.0,0.0,200000.0,0.0,0.0,200000.0,0.0,0.0,0,0.0,False
