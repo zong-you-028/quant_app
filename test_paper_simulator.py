@@ -87,6 +87,28 @@ def test_board_lot_rounds_to_1000_shares(tmp_path):
     assert summary["cash"] > 59_000
 
 
+def test_drift_tolerance_skips_micro_rebalance_on_retained_stock(tmp_path):
+    dates = pd.bdate_range("2026-10-01", periods=6)
+    bm = _make_price_df(dates, [100.] * 6, [100.] * 6)
+    # Stock A drifts slightly (+1%) while staying at 50% weight; B stays flat -> micro-rebalance skipped
+    df_a = _make_price_df(dates, [100., 100., 100., 101., 101., 101.], [100., 100., 100., 101., 101., 101.])
+    df_b = _make_price_df(dates, [100.] * 6, [100.] * 6)
+    prices = {"A": df_a, "B": df_b}
+    # Slight target weight shift 0.50 -> 0.51 (< 2% drift tolerance) on day 3
+    tw = pd.DataFrame(
+        [[0.50, 0.50], [0.50, 0.50], [0.50, 0.50], [0.51, 0.49], [0.51, 0.49], [0.51, 0.49]],
+        index=dates, columns=["A", "B"],
+    )
+    sim_dir = tmp_path / "drift_sim"
+    ps.init_account(sim_dir, initial_capital=1_000_000.0, lot_mode="odd",
+                    fee_discount=0.6, execution_lag=2, drift_tolerance=0.02,
+                    start_date=str(dates[0].date()))
+    summary = ps.sync_account(sim_dir, rotation_result={"target_weights": tw},
+                              prices=prices, benchmark_df=bm)
+    # Only the initial 2 buys should occur; the 1% micro-rebalance on day 5 is skipped!
+    assert summary["total_fills"] == 2
+
+
 def test_historical_dry_run_real_seed():
     summary = ps.run_historical_dry_run(days=60, initial_capital=1_000_000.0, lot_mode="odd")
     assert summary["exists"] is True

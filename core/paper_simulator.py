@@ -36,6 +36,7 @@ BROKER_FEE_RATE = 0.001425
 STOCK_TAX_RATE = 0.003
 ETF_TAX_RATE = 0.001
 DEFAULT_LIMIT_PCT = 0.095
+DEFAULT_DRIFT_TOLERANCE = 0.02
 
 
 def _now_taipei_iso() -> str:
@@ -172,6 +173,7 @@ def init_account(
     min_fee: int | None = None,
     execution_lag: int | None = None,
     limit_pct: float = DEFAULT_LIMIT_PCT,
+    drift_tolerance: float = DEFAULT_DRIFT_TOLERANCE,
     start_date: str | None = None,
     overwrite: bool = False,
 ) -> dict:
@@ -221,6 +223,7 @@ def init_account(
         "etf_tax_rate": ETF_TAX_RATE,
         "execution_lag": lag,
         "limit_pct": float(limit_pct),
+        "drift_tolerance": float(drift_tolerance),
         "active_target_weights": {},
         "last_signal_date": None,
         "pending_order": None,    # {"signal_date": str, "target_weights": dict, "deferred_reasons": dict}
@@ -291,20 +294,26 @@ def _execute_rebalance_day(
                 est_equity += positions[sym]["shares"] * mark
 
     # Compute desired share counts per symbol
+    drift_tol = float(state.get("drift_tolerance", DEFAULT_DRIFT_TOLERANCE))
     desired_shares: dict[str, int] = {}
     for sym in all_syms:
         w = float(target_weights.get(sym, 0.0))
+        cur_sh = int(positions.get(sym, {}).get("shares", 0))
         if w <= 0:
             desired_shares[sym] = 0
             continue
         op, _ = open_marks[sym]
         if op is None:
-            desired_shares[sym] = int(positions.get(sym, {}).get("shares", 0))
+            desired_shares[sym] = cur_sh
             deferred[sym] = "missing_open"
             continue
         # Reserve tiny fee buffer (~0.15%) so rounded buy never exceeds cash
         alloc = est_equity * w / (1.0 + fee_rate * fee_disc)
-        desired_shares[sym] = _round_down_shares(alloc / op, unit)
+        des_sh = _round_down_shares(alloc / op, unit)
+        # Skip tiny micro-rebalances on retained holdings within drift tolerance
+        if cur_sh > 0 and drift_tol > 0 and abs(des_sh - cur_sh) * op < est_equity * drift_tol:
+            des_sh = cur_sh
+        desired_shares[sym] = des_sh
 
     # 2. Execute SELLS first to free up cash
     for sym in all_syms:
