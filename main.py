@@ -36,6 +36,7 @@ from core.market_update_workflow import run_update as update_symbols
 from core.exit_radar import RadarSettings, analyze_exit_radar
 from core import rotation
 from core import journal
+from core import paper_simulator
 from core.strategy_models import ACTIVE_MODEL_ID, active_model_spec, data_quality as model_data_quality
 from core.portfolio_reconcile import reconcile_portfolio
 
@@ -2164,20 +2165,200 @@ def _build_app(page: ft.Page, on_logout=None):
         spacing=16, scroll=_scroll, expand=True,
     )
 
+    # 分頁 4:本機全自動模擬盤(與個人帳本隔離;自動 t+2 開盤撮合、真實費稅與漲跌停檢查)
+    sim_capital_tf = ft.TextField(label="初始資金(元)", value="1000000", width=150, dense=True)
+    sim_discount_tf = ft.TextField(label="手續費折數", value="0.6", width=110, dense=True)
+    sim_lot_dd = ft.Dropdown(
+        label="交易單位", value="odd", width=120, dense=True,
+        options=[ft.dropdown.Option("odd", "零股(1股)"), ft.dropdown.Option("board", "整股(1000股)")],
+    )
+    sim_status_txt = ft.Text("尚未載入模擬盤狀態。", size=12, color="#455A64")
+    sim_content = ft.Column(spacing=10)
+
+    def _sim_chart_b64(nav_df: pd.DataFrame) -> str | None:
+        if nav_df is None or nav_df.empty or len(nav_df) < 1:
+            return None
+        fig = Figure(figsize=(5.6, 2.5), dpi=120)
+        ax = fig.add_subplot(111)
+        dates = pd.to_datetime(nav_df["date"])
+        s_ret = nav_df["return_pct"].astype(float)
+        b_ret = nav_df["benchmark_return_pct"].astype(float)
+        if len(dates) == 1:
+            ax.scatter(dates, s_ret, color="#D32F2F", s=36, label="模擬策略")
+            ax.scatter(dates, b_ret, color="#1976D2", s=28, label="006208 基準")
+        else:
+            ax.plot(dates, s_ret, color="#D32F2F", lw=1.8, label="模擬策略")
+            ax.plot(dates, b_ret, color="#1976D2", lw=1.4, ls="--", label="006208 基準")
+        ax.axhline(0, color="#9E9E9E", lw=0.8, ls=":")
+        ax.set_title("模擬盤累計報酬率 (%) vs 006208", fontsize=10)
+        ax.legend(fontsize=8, loc="upper left")
+        ax.grid(alpha=0.25)
+        fig.autofmt_xdate()
+        fig.tight_layout()
+        buf = io.BytesIO()
+        FigureCanvasAgg(fig).print_png(buf)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    def _render_sim_summary(summary: dict, header_note: str = ""):
+        sim_content.controls.clear()
+        if not summary or not summary.get("exists"):
+            sim_content.controls.append(ft.Container(
+                content=ft.Text(
+                    "尚未建立本機模擬盤。請設定初始資金與交易單位，按下「建立模擬盤」即從目前最新交易日以現金起跑；\n"
+                    "之後每次更新每日行情後按「立即同步撮合」，系統將自動依 t+2 真實開盤價、台股費稅與漲跌停規則撮合。\n"
+                    "也可按「近半年擬真重播」先體驗完整模擬成交紀錄。",
+                    size=12, color="#455A64",
+                ),
+                bgcolor="#F5F7FA", padding=12, border_radius=12,
+            ))
+            return
+        if header_note:
+            sim_content.controls.append(ft.Text(header_note, size=12, weight=ft.FontWeight.BOLD, color="#1565C0"))
+        lot_label = "零股" if summary["lot_mode"] == "odd" else "整股"
+        ret_color = "#D32F2F" if summary["return_pct"] >= 0 else "#2E7D32"
+        ex_color = "#D32F2F" if summary["excess_return_pct"] >= 0 else "#2E7D32"
+        sim_content.controls.append(ft.Container(
+            content=ft.Column([
+                ft.Text(f"本機模擬盤（{summary['start_date']} ～ {summary['asof']} · {lot_label} · {summary['fee_discount']} 折）",
+                        size=13, weight=ft.FontWeight.BOLD),
+                ft.Text(f"模擬總淨值：{summary['nav']:,.0f} 元（{summary['return_pct']:+.2f}%） · 最大回撤：{summary['max_drawdown_pct']:.2f}%",
+                        size=15, weight=ft.FontWeight.BOLD, color=ret_color),
+                ft.Text(f"同期 {summary['benchmark_symbol']}：{summary['benchmark_nav']:,.0f} 元（{summary['benchmark_return_pct']:+.2f}%）"
+                        f" · 超額：{summary['excess_return_pct']:+.2f}%",
+                        size=12, color=ex_color),
+                ft.Text(f"現金：{summary['cash']:,.0f} 元 · 持倉市值：{summary['market_value']:,.0f} 元（水位 {summary['exposure_pct']:.1f}%）",
+                        size=12, color="#455A64"),
+                ft.Text(f"累計成交：{summary['total_fills']} 筆 · 手續費：{summary['total_fees_paid']:,.0f} 元"
+                        f" · 證交稅：{summary['total_taxes_paid']:,.0f} 元 · 漲跌停延後：{summary['limit_deferrals']} 次",
+                        size=11, color="#616161"),
+            ], spacing=4),
+            bgcolor="#EAF2F8", padding=12, border_radius=12,
+        ))
+        chart_b64 = _sim_chart_b64(summary.get("nav_history"))
+        if chart_b64:
+            sim_content.controls.append(ft.Image(src_base64=chart_b64, fit=ft.ImageFit.CONTAIN))
+        pending = summary.get("pending_order")
+        if pending:
+            syms_txt = "、".join(pending.get("target_weights", {}).keys()) or "全數轉現金"
+            def_txt = f"（延後：{pending['deferred_reasons']}）" if pending.get("deferred_reasons") else ""
+            sim_content.controls.append(ft.Container(
+                content=ft.Text(f"待執行目標（訊號日 {pending['signal_date']}，滿 t+2 開盤撮合）：{syms_txt}{def_txt}",
+                                size=12, color="#B26A00", weight=ft.FontWeight.BOLD),
+                bgcolor="#FFF3E0", padding=10, border_radius=10,
+            ))
+        if summary.get("holdings"):
+            rows = [ft.Text(f"目前模擬持倉（{len(summary['holdings'])} 檔）", size=13, weight=ft.FontWeight.BOLD)]
+            for h in summary["holdings"]:
+                c_pnl = "#D32F2F" if h["pnl"] >= 0 else "#2E7D32"
+                rows.append(ft.Text(
+                    f"{h['symbol']} {h['name']} · {h['shares']:,} 股 · 均價 {h['avg_cost']:.2f} · 現價 {h['last_close'] or 0:.2f} "
+                    f"· 損益 {h['pnl']:+,.0f} ({h['pnl_pct']:+.1f}%)",
+                    size=12, color=c_pnl,
+                ))
+            sim_content.controls.append(ft.Container(
+                content=ft.Column(rows, spacing=3), bgcolor="#FFFFFF", padding=12, border_radius=10,
+            ))
+        if summary.get("recent_fills"):
+            f_rows = [ft.Text("最近模擬成交紀錄（最多顯示 12 筆）", size=13, weight=ft.FontWeight.BOLD)]
+            for fl in reversed(summary["recent_fills"][-12:]):
+                side_lbl = "買進" if fl["side"] == "BUY" else "賣出"
+                f_rows.append(ft.Text(
+                    f"{fl['fill_date']} {side_lbl} {fl['symbol']} {fl['shares']:,} 股 @ {fl['price']:.2f}"
+                    f"（手續費 {fl['fee']} / 稅 {fl['tax']}）",
+                    size=11, color="#455A64",
+                ))
+            sim_content.controls.append(ft.Container(
+                content=ft.Column(f_rows, spacing=2), bgcolor="#F5F7FA", padding=10, border_radius=10,
+            ))
+
+    async def on_sim_init(e=None):
+        sim_status_txt.value = "正在建立並初始化本機模擬盤..."
+        page.update()
+        try:
+            cap = float((sim_capital_tf.value or "1000000").replace(",", "").strip())
+            disc = float((sim_discount_tf.value or "0.6").strip())
+            lot = sim_lot_dd.value or "odd"
+            await asyncio.to_thread(
+                paper_simulator.init_account,
+                initial_capital=cap, lot_mode=lot, fee_discount=disc, overwrite=True,
+            )
+            summary = await asyncio.to_thread(paper_simulator.sync_account)
+            sim_status_txt.value = f"已建立新模擬盤（起點 {summary['start_date']}），與個人帳本完全隔離。"
+            _render_sim_summary(summary)
+        except Exception as ex:
+            sim_status_txt.value = f"建立失敗：{ex}"
+        page.update()
+
+    async def on_sim_sync(e=None):
+        sim_status_txt.value = "正在依最新行情執行到期開盤撮合與淨值結算..."
+        page.update()
+        try:
+            summary = await asyncio.to_thread(paper_simulator.sync_account)
+            sim_status_txt.value = f"同步完成（資料截至 {summary['asof']}）。"
+            _render_sim_summary(summary)
+        except FileNotFoundError:
+            sim_status_txt.value = "尚未建立模擬盤，請先按「建立模擬盤」。"
+        except Exception as ex:
+            sim_status_txt.value = f"同步失敗：{ex}"
+        page.update()
+
+    async def on_sim_dryrun(e=None):
+        sim_status_txt.value = "正在以真實台股費稅與漲跌停規則重播近 126 個交易日（約半年）..."
+        page.update()
+        try:
+            cap = float((sim_capital_tf.value or "1000000").replace(",", "").strip())
+            disc = float((sim_discount_tf.value or "0.6").strip())
+            lot = sim_lot_dd.value or "odd"
+            summary = await asyncio.to_thread(
+                paper_simulator.run_historical_dry_run,
+                days=126, initial_capital=cap, lot_mode=lot, fee_discount=disc,
+            )
+            sim_status_txt.value = "近半年擬真撮合重播完成（僅預覽，不影響正式前瞻模擬盤）。"
+            _render_sim_summary(summary, header_note="【歷史近 126 交易日擬真重播預覽】")
+        except Exception as ex:
+            sim_status_txt.value = f"重播失敗：{ex}"
+        page.update()
+
+    try:
+        _render_sim_summary(paper_simulator.load_summary())
+    except Exception:
+        pass
+
+    try:
+        sim_init_btn = ft.Button(content="建立／重設模擬盤", on_click=on_sim_init)
+        sim_sync_btn = ft.Button(content="立即同步撮合", on_click=on_sim_sync)
+        sim_dry_btn = ft.OutlinedButton(content="近半年擬真重播", on_click=on_sim_dryrun)
+    except Exception:
+        sim_init_btn = ft.ElevatedButton(text="建立／重設模擬盤", on_click=on_sim_init)
+        sim_sync_btn = ft.ElevatedButton(text="立即同步撮合", on_click=on_sim_sync)
+        sim_dry_btn = ft.OutlinedButton(text="近半年擬真重播", on_click=on_sim_dryrun)
+
+    tab_paper_sim = ft.Column(
+        [
+            ft.Text("全自動本機模擬盤（免券商開戶 · 獨立隔離帳本）", size=15, weight=ft.FontWeight.BOLD),
+            ft.Row([sim_capital_tf, sim_lot_dd, sim_discount_tf], wrap=True, spacing=8),
+            ft.Row([sim_init_btn, sim_sync_btn, sim_dry_btn], wrap=True, spacing=8),
+            sim_status_txt,
+            sim_content,
+        ],
+        spacing=12, scroll=_scroll, expand=True,
+    )
+
     # 新版 Flet(v1)分頁:Tabs(length) 包 TabBar(分頁標籤) + TabBarView(各頁內容);
     # 舊版退回單一捲動 Column,確保任何環境都能顯示。
     try:
         tabs = ft.Tabs(
-            length=3, selected_index=0, expand=True,
+            length=4, selected_index=0, expand=True,
             content=ft.Column(
                 [
                     ft.TabBar(tabs=[
                         ft.Tab(label="個股分析", icon=getattr(I, "INSIGHTS", None)),
                         ft.Tab(label="策略輪動", icon=getattr(I, "LEADERBOARD", None)),
                         ft.Tab(label="投資紀錄", icon=getattr(I, "BOOK", None)),
+                        ft.Tab(label="模擬盤", icon=getattr(I, "SCIENCE", None)),
                     ]),
                     ft.TabBarView(
-                        controls=[tab_stock, tab_holdings, tab_journal],
+                        controls=[tab_stock, tab_holdings, tab_journal, tab_paper_sim],
                         expand=True),
                 ],
                 expand=True, spacing=8,
@@ -2195,7 +2376,9 @@ def _build_app(page: ft.Page, on_logout=None):
              ft.Divider(),
              ft.Text("策略輪動", size=16, weight=ft.FontWeight.BOLD), tab_holdings,
              ft.Divider(),
-             ft.Text("投資紀錄", size=16, weight=ft.FontWeight.BOLD), tab_journal],
+             ft.Text("投資紀錄", size=16, weight=ft.FontWeight.BOLD), tab_journal,
+             ft.Divider(),
+             ft.Text("模擬盤", size=16, weight=ft.FontWeight.BOLD), tab_paper_sim],
             spacing=16, scroll=_scroll))
 
     # 啟動後背景自動更新每日資料一次(受節流;不卡 UI)
