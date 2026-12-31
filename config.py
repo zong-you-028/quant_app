@@ -231,6 +231,13 @@ ROTATION_SOX_SYMBOL = "^SOX"   # 費城半導體指數
 ROTATION_BENCHMARK_VOL_TARGET = 0.20  # 目標大盤年化波動率（設 0 或 None 關閉）
 ROTATION_BENCHMARK_VOL_WINDOW = 20    # 滾動波動率視窗（交易日）
 ROTATION_BENCHMARK_VOL_FLOOR = 0.25   # 多頭高波動期最低保留倉位下限
+# 殘差動能 + 外資中期吸籌複合因子（RC_85r_15fZ60）：
+# 扣除 006208 滾動 120 日 Beta（延遲 1 日保因果性）後的 60/120/252 日殘差動能佔 85%，
+# 搭配外資 60 日持股比變化 Z-score 百分位排名佔 15%。
+ROTATION_USE_RESIDUAL_MOM = True
+ROTATION_RESIDUAL_BETA_WIN = 120
+ROTATION_FOREIGN_ACCUM_WEIGHT = 0.15
+ROTATION_FOREIGN_ACCUM_WIN = 60
 
 # 原50池只保留作已封存研究的參考；app只有一個候選池／一個模型。
 LEGACY_UNIVERSE = [

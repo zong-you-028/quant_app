@@ -22,7 +22,7 @@ MODEL_SPECS = {
                        "status": "研究候選", "score_kind": "percentile"},
     "trend_quality": {"label": "趨勢穩定模型", "description": "多視窗動能、接近年高與上漲天數比例的固定組合。",
                       "status": "研究候選・排程敏感", "score_kind": "percentile"},
-    "buffered_momentum": {"label": "低換手多視窗模型", "description": "上期模型名單仍在前 16 名優先保留，再以中長期動能補足 8 檔。",
+    "buffered_momentum": {"label": "低換手殘差動能模型", "description": "85% 殘差動能（扣除 006208 Beta）+ 15% 外資 60 日吸籌；上期名單仍在前 16 名優先續抱，補足 8 檔。",
                           "status": "歷史跨排程檢驗通過・過擬合未排除・待前瞻驗證", "score_kind": "percentile"},
 }
 
@@ -72,6 +72,54 @@ def build_rank_scores(closes, mode=None, mom_days=None, skip_days=None):
     if mode == "trend_quality":
         return .5 * multi + .25 * high + .25 * stability
     return sum(risk_ranks.values()) / 3
+
+
+def build_residual_foreign_scores(
+    closes: pd.DataFrame,
+    benchmark_close: pd.Series,
+    holding_ratio: pd.DataFrame | None = None,
+    beta_win: int | None = None,
+    foreign_weight: float | None = None,
+    foreign_win: int | None = None,
+) -> pd.DataFrame:
+    """Causal composite score: (1-w) * Residual Momentum + w * Foreign 60d Z-score rank.
+
+    Beta vs benchmark is estimated on a rolling `beta_win` window and shifted by
+    1 bar before subtracting `beta_{t-1} * r_{m,t}` so every residual is strictly
+    causal. Unwarmed listings (<252 bars) remain NaN and are never forward-filled.
+    """
+    beta_win = int(beta_win or getattr(config, "ROTATION_RESIDUAL_BETA_WIN", 120))
+    foreign_weight = (float(getattr(config, "ROTATION_FOREIGN_ACCUM_WEIGHT", 0.15))
+                      if foreign_weight is None else float(foreign_weight))
+    foreign_win = int(foreign_win or getattr(config, "ROTATION_FOREIGN_ACCUM_WIN", 60))
+
+    valid = closes.gt(0) & closes.notna().rolling(252).sum().ge(252)
+    ret = closes.pct_change(fill_method=None)
+    bm_ret = pd.to_numeric(benchmark_close, errors="coerce").reindex(closes.index).pct_change(fill_method=None)
+
+    bm_var = bm_ret.rolling(beta_win, min_periods=20).var().replace(0.0, np.nan)
+    cov = ret.rolling(beta_win, min_periods=20).cov(bm_ret)
+    beta = cov.div(bm_var, axis=0).shift(1).clip(-1.0, 3.0).fillna(1.0)
+    resid = ret.sub(beta.mul(bm_ret, axis=0))
+
+    resid_ranks = []
+    for h in (60, 120, 252):
+        w_len = h - 10
+        r_sum = resid.shift(10).rolling(w_len).sum()
+        r_rk = r_sum.where(valid).replace([np.inf, -np.inf], np.nan).rank(axis=1, pct=True)
+        resid_ranks.append(r_rk)
+    resid_mom = sum(resid_ranks) / 3.0
+
+    if not foreign_weight or foreign_weight <= 0 or holding_ratio is None or holding_ratio.empty:
+        return resid_mom
+
+    hold = holding_ratio.reindex(index=closes.index, columns=closes.columns)
+    f_diff = hold.diff(foreign_win)
+    f_z = f_diff / f_diff.rolling(250).std().replace(0.0, np.nan)
+    f_rank = f_z.where(valid).replace([np.inf, -np.inf], np.nan).rank(axis=1, pct=True)
+    # Missing foreign chip rows fall back to neutral 0.5 only where resid_mom is valid
+    f_filled = f_rank.fillna(0.5).where(resid_mom.notna())
+    return (1.0 - foreign_weight) * resid_mom + foreign_weight * f_filled
 
 
 def data_quality(symbols=None, prices=None, asof=None, chip_dates=None):

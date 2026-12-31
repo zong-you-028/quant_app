@@ -17,7 +17,13 @@ import pandas as pd
 import config
 from core.data_pipeline import ensure_data, get_stock_name, load_ohlcv
 from core.execution import backtest_open_execution
-from core.strategy_models import build_rank_scores, data_quality, model_spec, validation_status
+from core.strategy_models import (
+    build_rank_scores,
+    build_residual_foreign_scores,
+    data_quality,
+    model_spec,
+    validation_status,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +233,20 @@ def run_rotation(symbols=None, mom_days=None, top_k=None,
         calendar = pd.DatetimeIndex(benchmark_prices["close"].dropna().index).sort_values()
         closes = pd.DataFrame({s: p["close"] for s, p in prices.items()}).reindex(calendar)
         ret_df = closes.pct_change(fill_method=None)
-        mom_df = build_rank_scores(closes, score_mode)
+        if (score_mode == "buffered_momentum"
+                and getattr(config, "ROTATION_USE_RESIDUAL_MOM", False)
+                and len(calendar) >= 252):
+            hold_panel = None
+            try:
+                from core.chip_data import holding_ratio_panel
+                hold_panel = holding_ratio_panel(list(closes.columns), calendar)
+            except Exception:
+                hold_panel = None
+            mom_df = build_residual_foreign_scores(
+                closes, benchmark_prices["close"].astype(float).sort_index(), holding_ratio=hold_panel
+            )
+        else:
+            mom_df = build_rank_scores(closes, score_mode)
         gate_df = closes.pct_change(mom_days, fill_method=None)
     idx = ret_df.index
     cols = ret_df.columns
@@ -497,7 +516,20 @@ def analyze_stock(symbol, symbols=None, mom_days=None, top_k=None,
             raise RuntimeError("新模型需要 006208 的真實行情；請先更新資料。")
         calendar = pd.DatetimeIndex(benchmark_prices["close"].dropna().index).sort_values()
         closes = pd.DataFrame({s: p["close"] for s, p in prices.items()}).reindex(calendar)
-        mom_df = build_rank_scores(closes, score_mode)
+        if (score_mode == "buffered_momentum"
+                and getattr(config, "ROTATION_USE_RESIDUAL_MOM", False)
+                and len(calendar) >= 252):
+            hold_panel = None
+            try:
+                from core.chip_data import holding_ratio_panel
+                hold_panel = holding_ratio_panel(list(closes.columns), calendar)
+            except Exception:
+                hold_panel = None
+            mom_df = build_residual_foreign_scores(
+                closes, benchmark_prices["close"].astype(float).sort_index(), holding_ratio=hold_panel
+            )
+        else:
+            mom_df = build_rank_scores(closes, score_mode)
         gate_df = closes.pct_change(mom_days, fill_method=None)
         original_momentum = build_rank_scores(closes, "production", mom_days=mom_days)
     if symbol not in mom_df.columns:
