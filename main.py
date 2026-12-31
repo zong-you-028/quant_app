@@ -90,14 +90,21 @@ def make_model_status_card(result: dict) -> ft.Container:
     if isinstance(status, dict):
         status = status.get("label") or status.get("status") or "待驗證"
     quality_text, stale = _quality_text(result)
+    border_col = "#F59E0B" if stale else "#CBD5E1"
     return ft.Container(content=ft.Column([
-        ft.Text(spec["label"], size=17, weight=ft.FontWeight.BOLD),
-        ft.Text(spec.get("description", ""), size=12),
-        ft.Text(_universe_text(result), size=12, color="#455A64"),
-        ft.Text(f"驗證狀態：{status}", size=11, color="#1565C0"),
+        ft.Row([
+            ft.Text(spec["label"], size=17, weight=ft.FontWeight.BOLD, color="#0F172A"),
+            ft.Container(
+                content=ft.Text(f"驗證狀態：{status}", size=11, color="#1565C0", weight=ft.FontWeight.W_600),
+                bgcolor="#DBEAFE", padding=6, border_radius=8,
+            ),
+        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
+        ft.Text(spec.get("description", ""), size=12, color="#334155"),
+        ft.Text(_universe_text(result), size=12, color="#475569"),
         ft.Text(quality_text, size=12, weight=ft.FontWeight.BOLD,
-                color="#B26A00" if stale else "#455A64"),
-    ], spacing=5), bgcolor="#FFF3E0" if stale else "#EAF2F8",
+                color="#B26A00" if stale else "#1E293B"),
+    ], spacing=5), bgcolor="#FFFBEB" if stale else "#FFFFFF",
+        border=B.all(1, border_col) if B else None,
         padding=14, border_radius=14)
 
 
@@ -1006,14 +1013,19 @@ def _build_app(page: ft.Page, on_logout=None):
                                        tooltip="登出", on_click=on_logout)])
         except Exception:
             page.appbar = None
-    page.theme_mode = getattr(ft.ThemeMode, "LIGHT", None)
+    page.theme_mode = getattr(ft, "ThemeMode", None) and ft.ThemeMode.LIGHT
+    page.bgcolor = "#F4F6F9"
+    try:
+        page.theme = ft.Theme(color_scheme_seed="#1565C0")
+    except Exception:
+        pass
     # 分頁版面:外層不滾動(固定視窗高),改由每個分頁內容各自滾動
     page.scroll = None
     page.padding = 16
-    # 手機直式視窗尺寸(新版 page.window;包 try/except 以相容環境差異)
+    # 舒適桌面尺寸(手機窄螢幕仍會自動換行響應式呈現)
     try:
-        page.window.width = 420
-        page.window.height = 880
+        page.window.width = 960
+        page.window.height = 860
     except Exception:
         pass
 
@@ -2061,108 +2073,138 @@ def _build_app(page: ft.Page, on_logout=None):
     refresh_journal()        # 啟動時載入既有紀錄
     refresh_model_overview()
 
-    # --- 組裝版面(三個分頁,不再一路向下延伸)---
+    # --- 組裝版面(四個分頁,卡片化視覺層次)---
     _scroll = getattr(ft, "ScrollMode", None) and ft.ScrollMode.AUTO
+
+    def _ui_card(controls, bgcolor="#FFFFFF", border_color="#E2E8F0", padding=14, spacing=10):
+        return ft.Container(
+            content=ft.Column(controls, spacing=spacing),
+            bgcolor=bgcolor,
+            border=B.all(1, border_color) if B else None,
+            padding=padding,
+            border_radius=14,
+        )
 
     # 分頁 1:個股分析
     tab_stock = ft.Column(
         [
-            ft.Row([symbol_field, run_btn],
-                   alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            progress,
+            _ui_card([
+                ft.Row([symbol_field, run_btn],
+                       alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                progress,
+            ], padding=12, spacing=6),
             signal_card,
             trade_card,
             price_card,
             chart_holder,
             kpi_row,
             bench,
-            ft.Divider(),
-            ft.Row([radar_horizon, radar_atr_mode], spacing=8, wrap=True),
-            radar_panel,
+            _ui_card([
+                ft.Text("技術面出場雷達（ATR 移動停利與關鍵防守）", size=14, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                ft.Row([radar_horizon, radar_atr_mode], spacing=8, wrap=True),
+                radar_panel,
+            ]),
         ],
-        spacing=16, scroll=_scroll, expand=True,
+        spacing=12, scroll=_scroll, expand=True,
     )
 
     # 分頁 2:本月持有(相對強弱輪動)
-    usage_guide = ft.ExpansionTile(
-        title=ft.Text("使用流程", size=13, weight=ft.FontWeight.BOLD),
-        controls=[ft.Container(content=ft.Column([
-            ft.Text("1. 啟動先還原雲端行情；按「更新每日資料」會自動分批接續，同一資料目標已完成的項目不重抓。來源失敗會保留進度並顯示原因，確認實際資料日期後再計算。", size=12),
-            ft.Text("2. 按「計算輪動名單」，查看成本後績效、排名及閘門結果。", size=12),
-            ft.Text("3. 查看「我的持倉核對」的目前應持有、應保留、待補入、依模型應退出；名單最多 8 檔。前 16 名只是續留範圍。核對目標成交日，待執行目標到執行時才切換。", size=12),
-            ft.Text("4. 實際成交後，到「投資紀錄」如實記錄交易的成交價與股數。", size=12),
-            ft.Text("「加入庫存」僅新增庫存紀錄、不扣現金；若已記錄交易，勿再加入造成重複記帳。", size=11, color="#455A64"),
-            ft.Text("「續抱」只更新紀錄中的輪替日期與停損停利，不代表市場已成交。", size=11, color="#455A64"),
-            ft.Text("App 提供分析與交易紀錄，不會自動下單。個股分析與策略輪動皆使用低換手多視窗模型。", size=11, color="#455A64"),
-        ], spacing=7), padding=12)],
+    usage_guide = ft.Container(
+        content=ft.ExpansionTile(
+            title=ft.Text("使用流程與完整策略規則（點此展開）", size=13, weight=ft.FontWeight.BOLD, color="#0F172A"),
+            controls=[ft.Container(content=ft.Column([
+                ft.Text("【一、每日標準操作流程】", size=12, weight=ft.FontWeight.BOLD, color="#1565C0"),
+                ft.Text("1. 建議台北時間 18:00 後開啟 App 或按「更新每日資料」：會自動分批補齊 150 檔股票、006208、外資持股與費半指數；同一目標日已完成者不重抓。", size=12),
+                ft.Text("2. 確認頂部資料狀態已達更新目標後，按「計算輪動名單」查看最新績效、排名與風控狀態。", size=12),
+                ft.Text("3. 查看「我的持倉核對」的目前應持有、應保留、待補入與依模型應退出；先核對「目標成交日」，待執行目標須等 t+2 開盤才切換。", size=12),
+                ft.Text("4. 若實際下單成交，請到「投資紀錄」填寫成交價與股數；若只想跑免費模擬驗證，切到「模擬盤」按「立即同步撮合」即可自動記帳。", size=12),
+                ft.Divider(height=8),
+                ft.Text("【二、正式策略核心規則（低換手多視窗模型）】", size=12, weight=ft.FontWeight.BOLD, color="#1565C0"),
+                ft.Text("• 選股池與暖機：台股估算市值前 150 檔普通股（上市 126／上櫃 24），滿 252 日歷史資料才參與排名。", size=12),
+                ft.Text("• 多視窗動能與低換手緩衝：取 60／120／252 日（跳過近 10 日反轉雜訊）同日百分位排名平均；每 20 個交易日換股一次、最多等權持有 8 檔，上期持倉仍在前 16 名優先續抱。", size=12),
+                ft.Text("• 外資急賣先剔除後遞補：外資持股比 5 日變化 Z-score < -1.5 視為個股警訊，先自候選池剔除再由後續強勢股遞補滿 8 檔，避免多頭資金閒置。", size=12),
+                ft.Text("• 絕對動能與費半遲滯帶：個股 60 日原始動能須 > 0；費半（^SOX）跌破 200MA × 0.98 轉 RISK OFF 全現金，站回 200MA × 1.02 才恢復 RISK ON，避免均線洗盤。", size=12),
+                ft.Text("• 大盤波動率階梯倉位：依 006208 近 20 日年化波動率（目標 20%）自動以 100% / 75% / 50% / 25% 階梯調節持股水位，平時滿倉、高波動急殺期自動降倉防禦。", size=12),
+                ft.Text("• 誠實成交時序：t 日收盤產出訊號 → t+1 資料到位 → t+2 開盤執行；回測每單位換手扣 0.3% 成本。", size=12),
+                ft.Divider(height=8),
+                ft.Text("【三、帳本與風險須知】", size=12, weight=ft.FontWeight.BOLD, color="#B26A00"),
+                ft.Text("• 「加入庫存」僅新增庫存紀錄、不扣現金；若已在「快速記錄新交易」記帳，勿再加入造成重複記帳。", size=11, color="#475569"),
+                ft.Text("• 「續抱」只更新輪替日期與 ATR 停損停利，不代表市場已成交。", size=11, color="#475569"),
+                ft.Text("• App 提供分析、模擬盤與帳本功能，不會自動下單；歷史回測含選池存活者偏誤，不保證未來報酬。", size=11, color="#475569"),
+            ], spacing=6), padding=12)],
+        ),
+        bgcolor="#FFFFFF", border=B.all(1, "#E2E8F0") if B else None, border_radius=14,
     )
     tab_holdings = ft.Column(
-        [ft.Row([scan_btn, update_btn, reconcile_btn], spacing=8, wrap=True),
-         ft.Text(_universe_text(), size=12, color="#455A64"),
-         scan_progress, scan_msg, reconciliation_panel, scan_title, usage_guide, scan_panel],
-        spacing=16, scroll=_scroll, expand=True,
+        [
+            _ui_card([
+                ft.Row([scan_btn, update_btn, reconcile_btn], spacing=8, wrap=True),
+                ft.Text(_universe_text(), size=12, color="#475569"),
+                scan_progress,
+                scan_msg,
+            ], padding=12, spacing=8),
+            usage_guide,
+            reconciliation_panel,
+            scan_title,
+            scan_panel,
+        ],
+        spacing=12, scroll=_scroll, expand=True,
     )
 
     # 分頁 3:投資紀錄(手動買賣 + 總資產 + 定期定額)
     tab_journal = ft.Column(
         [
-            jrnl_title,
-            ft.Text("第一次使用時，逐筆輸入目前持倉；這些期初資料不會扣除現金。",
-                    size=11, color=getattr(C, "GREY_700", "#616161")),
-            ft.Row([j_symbol, j_amount, j_price],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            ft.Row([j_date, j_note],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            ft.Row([j_add_btn, j_cash, j_cash_btn],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            j_msg,
-            ft.Divider(),
-            tx_title,
-            ft.Row([tx_side, tx_symbol, tx_qty],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            ft.Row([tx_price, tx_date, tx_note],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            tx_add_btn,
-            tx_msg,
-            ft.Divider(),
-            ca_title,
-            ft.Text("現金股利填每股金額；分割／股票股利填股數倍數，例如 1 股變 2 股填 2。",
-                    size=11, color=getattr(C, "GREY_700", "#616161")),
-            ft.Row([ca_kind, ca_symbol, ca_value],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            ft.Row([ca_date, ca_note, ca_add_btn],
-                   alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
-            ca_msg,
-            ft.Divider(),
-            ft.Text("績效與成本", size=14, weight=ft.FontWeight.BOLD),
-            j_summary_card,
-            ft.Divider(),
-            positions_title,
-            positions_panel,
-            ft.Divider(),
-            ft.Text("交易紀錄", size=14, weight=ft.FontWeight.BOLD),
-            j_records_btn,
-            j_panel,
-            ft.Divider(),
-            ft.Text("總資產紀錄", size=13, weight=ft.FontWeight.BOLD),
-            j_asset_status,
-            j_hist_chart,
-            j_snap_btn,
-            j_history_btn,
-            j_history_content,
-            ft.Divider(),
-            dca_title,
-            ft.Row([dca_symbol, dca_amount, dca_freq],
-                   alignment=ft.MainAxisAlignment.START, spacing=8,
-                   vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
-            ft.Row([dca_start, dca_add_btn, dca_run_btn],
-                   alignment=ft.MainAxisAlignment.START, spacing=8,
-                   vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
-            dca_msg,
-            dca_panel,
+            _ui_card([
+                ft.Text("績效與目前持倉總覽", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                j_summary_card,
+                positions_title,
+                positions_panel,
+            ]),
+            _ui_card([
+                tx_title,
+                ft.Text("真實買賣成交請從這裡記錄，系統會自動加減帳本現金並更新持倉均價。", size=11, color="#475569"),
+                ft.Row([tx_side, tx_symbol, tx_qty], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                ft.Row([tx_price, tx_date, tx_note], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                tx_add_btn,
+                tx_msg,
+            ]),
+            _ui_card([
+                jrnl_title,
+                ft.Text("第一次使用時，逐筆輸入目前持倉與剩餘現金；這些期初資料不會扣除現金。",
+                        size=11, color=getattr(C, "GREY_700", "#616161")),
+                ft.Row([j_symbol, j_amount, j_price], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                ft.Row([j_date, j_note], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                ft.Row([j_add_btn, j_cash, j_cash_btn], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                j_msg,
+            ]),
+            _ui_card([
+                ft.Text("總資產成長曲線與交易明細", size=14, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                j_asset_status,
+                j_hist_chart,
+                ft.Row([j_snap_btn, j_history_btn, j_records_btn], spacing=8, wrap=True),
+                j_history_content,
+                j_panel,
+            ]),
+            _ui_card([
+                ca_title,
+                ft.Text("現金股利填每股金額；分割／股票股利填股數倍數，例如 1 股變 2 股填 2。",
+                        size=11, color=getattr(C, "GREY_700", "#616161")),
+                ft.Row([ca_kind, ca_symbol, ca_value], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                ft.Row([ca_date, ca_note, ca_add_btn], alignment=ft.MainAxisAlignment.START, spacing=8, wrap=True),
+                ca_msg,
+            ]),
+            _ui_card([
+                dca_title,
+                ft.Row([dca_symbol, dca_amount, dca_freq], alignment=ft.MainAxisAlignment.START, spacing=8,
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
+                ft.Row([dca_start, dca_add_btn, dca_run_btn], alignment=ft.MainAxisAlignment.START, spacing=8,
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
+                dca_msg,
+                dca_panel,
+            ]),
         ],
-        spacing=16, scroll=_scroll, expand=True,
+        spacing=12, scroll=_scroll, expand=True,
     )
 
     # 分頁 4:本機全自動模擬盤(與個人帳本隔離;自動 t+2 開盤撮合、真實費稅與漲跌停檢查)
@@ -2217,26 +2259,45 @@ def _build_app(page: ft.Page, on_logout=None):
         lot_label = "零股" if summary["lot_mode"] == "odd" else "整股"
         ret_color = "#D32F2F" if summary["return_pct"] >= 0 else "#2E7D32"
         ex_color = "#D32F2F" if summary["excess_return_pct"] >= 0 else "#2E7D32"
-        sim_content.controls.append(ft.Container(
-            content=ft.Column([
-                ft.Text(f"本機模擬盤（{summary['start_date']} ～ {summary['asof']} · {lot_label} · {summary['fee_discount']} 折）",
-                        size=13, weight=ft.FontWeight.BOLD),
-                ft.Text(f"模擬總淨值：{summary['nav']:,.0f} 元（{summary['return_pct']:+.2f}%） · 最大回撤：{summary['max_drawdown_pct']:.2f}%",
-                        size=15, weight=ft.FontWeight.BOLD, color=ret_color),
-                ft.Text(f"同期 {summary['benchmark_symbol']}：{summary['benchmark_nav']:,.0f} 元（{summary['benchmark_return_pct']:+.2f}%）"
-                        f" · 超額：{summary['excess_return_pct']:+.2f}%",
-                        size=12, color=ex_color),
-                ft.Text(f"現金：{summary['cash']:,.0f} 元 · 持倉市值：{summary['market_value']:,.0f} 元（水位 {summary['exposure_pct']:.1f}%）",
-                        size=12, color="#455A64"),
-                ft.Text(f"累計成交：{summary['total_fills']} 筆 · 手續費：{summary['total_fees_paid']:,.0f} 元"
-                        f" · 證交稅：{summary['total_taxes_paid']:,.0f} 元 · 漲跌停延後：{summary['limit_deferrals']} 次",
-                        size=11, color="#616161"),
-            ], spacing=4),
-            bgcolor="#EAF2F8", padding=12, border_radius=12,
+
+        def _kpi_tile(title_txt, val_txt, sub_txt, val_color="#0F172A"):
+            return ft.Container(
+                content=ft.Column([
+                    ft.Text(title_txt, size=11, color="#64748B", weight=ft.FontWeight.W_600),
+                    ft.Text(val_txt, size=16, weight=ft.FontWeight.BOLD, color=val_color),
+                    ft.Text(sub_txt, size=11, color="#475569"),
+                ], spacing=2),
+                bgcolor="#FFFFFF",
+                border=B.all(1, "#E2E8F0") if B else None,
+                padding=12,
+                border_radius=12,
+                width=205,
+            )
+
+        sim_content.controls.append(ft.Text(
+            f"模擬期間：{summary['start_date']} ～ {summary['asof']} · {lot_label} · 手續費 {summary['fee_discount']} 折",
+            size=12, color="#475569", weight=ft.FontWeight.W_600,
         ))
+        sim_content.controls.append(ft.Row([
+            _kpi_tile("模擬總淨值", f"{summary['nav']:,.0f} 元",
+                      f"累計報酬 {summary['return_pct']:+.2f}%", ret_color),
+            _kpi_tile("最大回撤 (MDD)", f"{summary['max_drawdown_pct']:.2f}%",
+                      f"現金 {summary['cash']:,.0f} 元", "#0F172A"),
+            _kpi_tile(f"vs {summary['benchmark_symbol']} 超額", f"{summary['excess_return_pct']:+.2f}%",
+                      f"基準報酬 {summary['benchmark_return_pct']:+.2f}%", ex_color),
+            _kpi_tile("持股水位與交易成本", f"{summary['exposure_pct']:.1f}%",
+                      f"成交 {summary['total_fills']} 筆 · 費稅 {summary['total_fees_paid'] + summary['total_taxes_paid']:,.0f} 元", "#0F172A"),
+        ], wrap=True, spacing=8))
+        if summary["limit_deferrals"] > 0:
+            sim_content.controls.append(ft.Text(
+                f"※ 期間內遇開盤漲跌停鎖死共自動延後 {summary['limit_deferrals']} 次。",
+                size=11, color="#B26A00",
+            ))
         chart_b64 = _sim_chart_b64(summary.get("nav_history"))
         if chart_b64:
-            sim_content.controls.append(ft.Image(src_base64=chart_b64, fit=ft.ImageFit.CONTAIN))
+            sim_content.controls.append(_ui_card([
+                ft.Image(src_base64=chart_b64, fit=ft.ImageFit.CONTAIN),
+            ], padding=10))
         pending = summary.get("pending_order")
         if pending:
             syms_txt = "、".join(pending.get("target_weights", {}).keys()) or "全數轉現金"
@@ -2244,10 +2305,11 @@ def _build_app(page: ft.Page, on_logout=None):
             sim_content.controls.append(ft.Container(
                 content=ft.Text(f"待執行目標（訊號日 {pending['signal_date']}，滿 t+2 開盤撮合）：{syms_txt}{def_txt}",
                                 size=12, color="#B26A00", weight=ft.FontWeight.BOLD),
-                bgcolor="#FFF3E0", padding=10, border_radius=10,
+                bgcolor="#FFFBEB", border=B.all(1, "#F59E0B") if B else None,
+                padding=10, border_radius=10,
             ))
         if summary.get("holdings"):
-            rows = [ft.Text(f"目前模擬持倉（{len(summary['holdings'])} 檔）", size=13, weight=ft.FontWeight.BOLD)]
+            rows = [ft.Text(f"目前模擬持倉（{len(summary['holdings'])} 檔）", size=13, weight=ft.FontWeight.BOLD, color="#0F172A")]
             for h in summary["holdings"]:
                 c_pnl = "#D32F2F" if h["pnl"] >= 0 else "#2E7D32"
                 rows.append(ft.Text(
@@ -2255,21 +2317,17 @@ def _build_app(page: ft.Page, on_logout=None):
                     f"· 損益 {h['pnl']:+,.0f} ({h['pnl_pct']:+.1f}%)",
                     size=12, color=c_pnl,
                 ))
-            sim_content.controls.append(ft.Container(
-                content=ft.Column(rows, spacing=3), bgcolor="#FFFFFF", padding=12, border_radius=10,
-            ))
+            sim_content.controls.append(_ui_card(rows, padding=12, spacing=4))
         if summary.get("recent_fills"):
-            f_rows = [ft.Text("最近模擬成交紀錄（最多顯示 12 筆）", size=13, weight=ft.FontWeight.BOLD)]
+            f_rows = [ft.Text("最近模擬成交紀錄（最多顯示 12 筆）", size=13, weight=ft.FontWeight.BOLD, color="#0F172A")]
             for fl in reversed(summary["recent_fills"][-12:]):
                 side_lbl = "買進" if fl["side"] == "BUY" else "賣出"
                 f_rows.append(ft.Text(
                     f"{fl['fill_date']} {side_lbl} {fl['symbol']} {fl['shares']:,} 股 @ {fl['price']:.2f}"
                     f"（手續費 {fl['fee']} / 稅 {fl['tax']}）",
-                    size=11, color="#455A64",
+                    size=11, color="#475569",
                 ))
-            sim_content.controls.append(ft.Container(
-                content=ft.Column(f_rows, spacing=2), bgcolor="#F5F7FA", padding=10, border_radius=10,
-            ))
+            sim_content.controls.append(_ui_card(f_rows, bgcolor="#F8FAFC", padding=12, spacing=3))
 
     async def on_sim_init(e=None):
         sim_status_txt.value = "正在建立並初始化本機模擬盤..."
@@ -2333,12 +2391,30 @@ def _build_app(page: ft.Page, on_logout=None):
         sim_sync_btn = ft.ElevatedButton(text="立即同步撮合", on_click=on_sim_sync)
         sim_dry_btn = ft.OutlinedButton(text="近半年擬真重播", on_click=on_sim_dryrun)
 
+    sim_rules_guide = ft.Container(
+        content=ft.ExpansionTile(
+            title=ft.Text("模擬盤使用規則與撮合機制（點此展開）", size=13, weight=ft.FontWeight.BOLD, color="#0F172A"),
+            controls=[ft.Container(content=ft.Column([
+                ft.Text("1. 獨立隔離帳本：模擬盤資料存放於 data/paper_sim/default_v1/，與你的「投資紀錄」完全隔離，絕不混帳。", size=12),
+                ft.Text("2. 每日操作節奏：每天台北 18:00 後先按「更新每日資料」，再切到本分頁按「立即同步撮合」，即自動結算到期開盤成交與當日淨值。", size=12),
+                ft.Text("3. 誠實 t+2 開盤撮合：訊號日收盤決定目標權重，滿 2 個實際交易日後於開盤價先賣後買（不倒填歷史成交）。", size=12),
+                ft.Text("4. 真實台股費稅與取整：手續費 0.1425% × 折數（零股最低 1 元、整股最低 20 元）；賣出證交稅個股 0.3%、ETF 0.1%；股數依零股(1股)或整股(1000股)向下取整。", size=12),
+                ft.Text("5. 漲跌停鎖死與 2% 容忍門檻：開盤相對前收 ≥ +9.5%（漲停買不到）或 ≤ -9.5%（跌停賣不掉）會自動延後至次日重試；續抱股偏離目標權重 < 2% 時略過零星碎單微調。", size=12),
+                ft.Text("6. 同期基準對照：同步以相同起點與初始資金模擬買進持有 006208，並繪製累計報酬對比折線圖。", size=12),
+            ], spacing=6), padding=12)],
+        ),
+        bgcolor="#FFFFFF", border=B.all(1, "#E2E8F0") if B else None, border_radius=14,
+    )
+
     tab_paper_sim = ft.Column(
         [
-            ft.Text("全自動本機模擬盤（免券商開戶 · 獨立隔離帳本）", size=15, weight=ft.FontWeight.BOLD),
-            ft.Row([sim_capital_tf, sim_lot_dd, sim_discount_tf], wrap=True, spacing=8),
-            ft.Row([sim_init_btn, sim_sync_btn, sim_dry_btn], wrap=True, spacing=8),
-            sim_status_txt,
+            _ui_card([
+                ft.Text("全自動本機模擬盤（免券商開戶 · 獨立隔離帳本）", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                ft.Row([sim_capital_tf, sim_lot_dd, sim_discount_tf], wrap=True, spacing=8),
+                ft.Row([sim_init_btn, sim_sync_btn, sim_dry_btn], wrap=True, spacing=8),
+                sim_status_txt,
+            ], padding=12, spacing=8),
+            sim_rules_guide,
             sim_content,
         ],
         spacing=12, scroll=_scroll, expand=True,
