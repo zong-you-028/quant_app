@@ -2218,7 +2218,7 @@ def _build_app(page: ft.Page, on_logout=None):
     sim_status_txt = ft.Text("尚未載入模擬盤狀態。", size=12, color="#455A64")
     sim_content = ft.Column(spacing=10)
 
-    def _sim_chart_b64(nav_df: pd.DataFrame) -> str | None:
+    def _sim_chart_image(nav_df: pd.DataFrame):
         if nav_df is None or nav_df.empty or len(nav_df) < 1:
             return None
         fig = Figure(figsize=(5.6, 2.5), dpi=120)
@@ -2238,9 +2238,7 @@ def _build_app(page: ft.Page, on_logout=None):
         ax.grid(alpha=0.25)
         fig.autofmt_xdate()
         fig.tight_layout()
-        buf = io.BytesIO()
-        FigureCanvasAgg(fig).print_png(buf)
-        return base64.b64encode(buf.getvalue()).decode("ascii")
+        return _fig_to_image(fig)
 
     def _render_sim_summary(summary: dict, header_note: str = ""):
         sim_content.controls.clear()
@@ -2294,11 +2292,9 @@ def _build_app(page: ft.Page, on_logout=None):
                 f"※ 期間內遇開盤漲跌停鎖死共自動延後 {summary['limit_deferrals']} 次。",
                 size=11, color="#B26A00",
             ))
-        chart_b64 = _sim_chart_b64(summary.get("nav_history"))
-        if chart_b64:
-            sim_content.controls.append(_ui_card([
-                ft.Image(src_base64=chart_b64, fit=ft.ImageFit.CONTAIN),
-            ], padding=10))
+        chart_img = _sim_chart_image(summary.get("nav_history"))
+        if chart_img is not None:
+            sim_content.controls.append(_ui_card([chart_img], padding=10))
         pending = summary.get("pending_order")
         if pending:
             syms_txt = "、".join(pending.get("target_weights", {}).keys()) or "全數轉現金"
